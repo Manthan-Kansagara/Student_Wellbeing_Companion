@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Mic, Square, Trash2, Volume2, VolumeX } from "lucide-react";
+import { API_BASE_URL } from "../api";
 
 
 const Bot = () => {
@@ -68,7 +69,7 @@ const Bot = () => {
       setLoading(true);
       setError(null);
 
-      const response = await fetch("http://localhost:8000/chat/", {
+      const response = await fetch(`${API_BASE_URL}/chat/`, {
         method: "GET",
         credentials: "include",
         headers: {
@@ -180,7 +181,7 @@ const Bot = () => {
     try {
       const formData = new FormData();
       formData.append("file", audioBlob, "voice.webm");
-      const response = await fetch("http://localhost:8000/transcribe-audio/", {
+      const response = await fetch(`${API_BASE_URL}/transcribe-audio/`, {
         method: "POST",
         credentials: "include",
         body: formData,
@@ -242,7 +243,7 @@ const Bot = () => {
     try {
       setMessages((prev) => [...prev, userMessage]);
 
-      const response = await fetch("http://localhost:8000/chat/", {
+      const response = await fetch(`${API_BASE_URL}/chat/`, {
         method: "POST",
         credentials: "include",
         headers: {
@@ -292,7 +293,7 @@ const Bot = () => {
     setIsDeletingHistory(true);
     setError(null);
     try {
-      const response = await fetch("http://localhost:8000/chat/", {
+      const response = await fetch(`${API_BASE_URL}/chat/`, {
         method: "DELETE",
         credentials: "include",
       });

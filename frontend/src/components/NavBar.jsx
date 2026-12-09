@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { NavLink, useNavigate } from "react-router-dom";
 import axios from "axios";
+import { API_BASE_URL } from "../api";
 
 const NavBar = () => {
   const navigate = useNavigate();
@@ -18,7 +19,7 @@ const NavBar = () => {
     window.speechSynthesis?.cancel();
     window.dispatchEvent(new Event("app:logout"));
     try {
-      await axios.post("http://localhost:8000/logout/", {}, { withCredentials: true });
+      await axios.post(`${API_BASE_URL}/logout/`, {}, { withCredentials: true });
     } catch (error) {
       console.error("Logout failed:", error);
     } finally {

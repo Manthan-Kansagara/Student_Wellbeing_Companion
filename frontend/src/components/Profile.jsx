@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import axios from "axios";
 import { useNavigate } from "react-router-dom";
+import { API_BASE_URL } from "../api";
 
 const Profile = () => {
   const [profile, setProfile] = useState(null);
@@ -12,7 +13,7 @@ const Profile = () => {
     let isMounted = true;
 
     axios
-      .get("http://localhost:8000/user/", { withCredentials: true })
+      .get(`${API_BASE_URL}/user/`, { withCredentials: true })
       .then(({ data }) => {
         if (isMounted) setProfile(data);
       })

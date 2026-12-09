@@ -7,7 +7,7 @@ This project is for educational and supportive use. It is not a medical service,
 ## Features
 
 - Account registration, login, and server-side sessions.
-- Password recovery using expiring, single-use reset links sent over SMTP.
+- Password recovery using expiring, single-use reset links sent through Brevo's HTTPS API.
 - Wellbeing-focused chat backed by CrewAI and Groq.
 - Per-user chat history, including an option to delete chat history.
 - Optional audio transcription through Gemini.
@@ -45,7 +45,7 @@ Run commands from the repository root unless the step changes directories.
    notepad Backend/.env
    ```
 
-   Set `GROQ_API_KEY` and `MONGO_URI`. Set `GOOGLE_API_KEY` if using audio transcription. New accounts need a recovery email. To send password reset emails, configure `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, and `SMTP_FROM_EMAIL`. If SMTP is not configured in development, the reset URL is printed in the backend terminal. Keep `Backend/.env` private. `COOKIE_SECURE=false` is for local HTTP development only.
+   Set `GROQ_API_KEY` and `MONGO_URI`. Set `GOOGLE_API_KEY` if using audio transcription. To send password reset emails, set `BREVO_API_KEY` and `BREVO_SENDER_EMAIL` to a verified sender in Brevo. Keep `Backend/.env` private. `COOKIE_SECURE=false` and `COOKIE_SAMESITE=lax` are for local HTTP development only.
 
 3. Install frontend dependencies:
 
@@ -84,40 +84,17 @@ Run commands from the repository root unless the step changes directories.
 | `/chat/` | GET, POST, DELETE | Read, send, or delete the signed-in user's chat history |
 | `/transcribe-audio/` | POST | Transcribe a short audio recording |
 
-## Render deployment guide (planned)
+## Render deployment
 
-Deployment is a future step; this section records the intended setup and the work to complete before the first production deploy. Render supports static sites for frontend assets and web services for server-side apps such as FastAPI. See Render's [Static Sites](https://render.com/docs/static-sites) and [FastAPI deployment](https://render.com/docs/deploy-fastapi) guides.
+The root [`render.yaml`](render.yaml) defines a free Render web service for the FastAPI backend and a free static site for the Vite frontend. Render's [Blueprints](https://render.com/docs/blueprint-spec), [Python version settings](https://render.com/docs/python-version), and [FastAPI deployment guide](https://render.com/docs/deploy-fastapi) describe the underlying configuration.
 
-The intended setup is two Render services connected to this repository:
+1. Create a MongoDB Atlas `M0` free cluster and a database user with `readWrite` access to `virtual_psychiatrist`. Copy the connection string for Render. After the backend service exists, add the backend's outbound IP ranges from Render's **Connect → Outbound** panel to Atlas **Network Access**. Avoid `0.0.0.0/0` when you can restrict access to the Render ranges.
+2. In Render, create a Blueprint from this GitHub repository and deploy the services defined in `render.yaml`.
+3. When prompted, enter `MONGO_URI`, `GROQ_API_KEY`, `BREVO_API_KEY`, and `BREVO_SENDER_EMAIL` as backend values. `GOOGLE_API_KEY` is optional and only needed for audio transcription. Keep all secrets in Render's environment settings, never in Git or `VITE_*` variables.
+4. The Blueprint pre-fills the frontend and backend origins using the service names above. After Render creates the services, confirm their assigned `onrender.com` URLs match those values. If a URL differs, update `FRONTEND_URL` and `CORS_ORIGINS` on the backend and `VITE_API_BASE_URL` on the frontend, then redeploy.
+5. Confirm the backend responds at `/health/`, then verify registration, login/logout, chat persistence, deletion, password reset email, and audio transcription if `GOOGLE_API_KEY` is configured.
 
-### Frontend: Static Site
-
-- Root directory: `frontend`
-- Build command: `npm ci && npm run build`
-- Publish directory: `dist`
-
-### Backend: Web Service
-
-- Root directory: `Backend`
-- Runtime: Python
-- Build command: `uv sync --frozen --no-dev`
-- Start command: `uv run uvicorn assignment.main:app --host 0.0.0.0 --port $PORT --app-dir src`
-- Set `PYTHON_VERSION` to a supported version, preferably Python 3.11.
-
-### Before deploying
-
-The current frontend calls `http://localhost:8000` directly in several components. That works only for local development. Before deployment, move the API origin into a Vite environment variable (for example, `VITE_API_BASE_URL`) and use it consistently across the frontend. Set that variable to the deployed API URL in the Render Static Site environment.
-
-Then configure the backend for the deployed origins and hosted services:
-
-- Set `MONGO_URI` to a hosted MongoDB connection string; a local `localhost` database is not reachable by Render.
-- Set `DB_NAME`, `GROQ_API_KEY`, `MODEL`, and `SECRET_KEY` as backend environment variables. Never commit real credentials.
-- Set `FRONTEND_URL` to the deployed frontend URL and update FastAPI CORS to allow that origin with credentials.
-- Set `COOKIE_SECURE=true` for HTTPS, and review cookie `SameSite` behavior because the frontend and API will use different Render hostnames. Validate session login across these origins before launch.
-- Configure SMTP environment variables to enable password reset email delivery. Add `GOOGLE_API_KEY` only if the deployed app uses audio transcription.
-- Configure the backend health check path as `/health/` in Render.
-
-After these changes, verify registration, login/logout, cross-origin session cookies, chat persistence, delete-history, password reset emails, and optional transcription against the deployed services. Do not put private keys in `VITE_*` variables: Vite embeds frontend variables into publicly served assets.
+Production cookies use `Secure` and `SameSite=None` so browser sessions can be sent to the API from the hosted frontend. The frontend API origin is public configuration; API keys belong only on the backend. Free web services can sleep when idle, so the first request after inactivity may be delayed.
 
 ## Maintenance
 

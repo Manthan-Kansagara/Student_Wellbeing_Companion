@@ -6,7 +6,6 @@ import base64
 import os
 import re
 import secrets
-import smtplib
 import httpx
 from fastapi import FastAPI, HTTPException, Request, Depends, File, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -19,7 +18,6 @@ from crewai.crews.crew_output import CrewOutput
 from bson import ObjectId
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from email.message import EmailMessage
 from urllib.parse import quote
 
 load_dotenv(Path(__file__).resolve().parents[2] / ".env")
@@ -31,9 +29,20 @@ app = FastAPI(
     description="API for student wellbeing conversations and account services.",
 )
 
+def parse_csv_env(name: str, default: str) -> list[str]:
+    return [
+        value.strip().rstrip("/")
+        for value in os.getenv(name, default).split(",")
+        if value.strip()
+    ]
+
+
+frontend_url = os.getenv("FRONTEND_URL", "http://localhost:5173").rstrip("/")
+cors_origins = parse_csv_env("CORS_ORIGINS", frontend_url) or [frontend_url]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
+    allow_origins=cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -45,7 +54,13 @@ crew_instance = Assignment().crew()
 
 MONGO_URI = os.getenv("MONGO_URI", "mongodb://localhost:27017")
 DB_NAME = os.getenv("DB_NAME", "virtual_psychiatrist")
-COOKIE_SECURE = os.getenv("COOKIE_SECURE", "false").lower() == "true"
+APP_ENV = os.getenv("APP_ENV", "development").lower()
+COOKIE_SECURE = os.getenv(
+    "COOKIE_SECURE", "true" if APP_ENV == "production" else "false"
+).lower() == "true"
+COOKIE_SAMESITE = os.getenv(
+    "COOKIE_SAMESITE", "none" if APP_ENV == "production" else "lax"
+).lower()
 SESSION_MAX_AGE = 60 * 60 * 24 * 7
 MAX_AUDIO_BYTES = 10 * 1024 * 1024
 
@@ -138,46 +153,35 @@ def verify_password(password: str, encoded: str) -> bool:
         return False
 
 
-def send_password_reset_email(recipient: str, reset_url: str) -> None:
-    smtp_host = os.getenv("SMTP_HOST")
-    smtp_port = int(os.getenv("SMTP_PORT", "587"))
-    smtp_username = os.getenv("SMTP_USERNAME")
-    smtp_password = os.getenv("SMTP_PASSWORD")
-    sender = os.getenv("SMTP_FROM_EMAIL") or smtp_username
+async def send_password_reset_email(recipient: str, reset_url: str) -> None:
+    api_key = os.getenv("BREVO_API_KEY")
+    sender_email = os.getenv("BREVO_SENDER_EMAIL")
+    sender_name = os.getenv("BREVO_SENDER_NAME", "Student Wellbeing Companion")
 
-    if not smtp_host or not sender:
+    if not api_key or not sender_email:
         if os.getenv("APP_ENV", "development").lower() == "production":
-            raise RuntimeError("SMTP email delivery is not configured")
+            raise RuntimeError("Brevo email delivery is not configured")
         logging.warning("Local password reset link for %s: %s", recipient, reset_url)
         return
 
-    message = EmailMessage()
-    message["Subject"] = "Reset your Student Wellbeing Companion password"
-    message["From"] = sender
-    message["To"] = recipient
-    message.set_content(
-        "We received a request to reset your password. "
-        "Use the link below within 30 minutes. If you did not request this, "
-        "you can ignore this email.\n\n"
-        f"{reset_url}\n"
-    )
-
-    timeout = 20
-    if smtp_port == 465:
-        with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=timeout) as server:
-            if smtp_username and smtp_password:
-                server.login(smtp_username, smtp_password)
-            server.send_message(message)
-        return
-
-    with smtplib.SMTP(smtp_host, smtp_port, timeout=timeout) as server:
-        server.ehlo()
-        if os.getenv("SMTP_USE_TLS", "true").lower() == "true":
-            server.starttls()
-            server.ehlo()
-        if smtp_username and smtp_password:
-            server.login(smtp_username, smtp_password)
-        server.send_message(message)
+    payload = {
+        "sender": {"name": sender_name, "email": sender_email},
+        "to": [{"email": recipient}],
+        "subject": "Reset your Student Wellbeing Companion password",
+        "textContent": (
+            "We received a request to reset your password. "
+            "Use the link below within 30 minutes. If you did not request this, "
+            "you can ignore this email.\n\n"
+            f"{reset_url}\n"
+        ),
+    }
+    async with httpx.AsyncClient(timeout=20.0) as http:
+        response = await http.post(
+            "https://api.brevo.com/v3/smtp/email",
+            headers={"api-key": api_key, "accept": "application/json"},
+            json=payload,
+        )
+        response.raise_for_status()
 
 
 def get_simple_conversation_reply(user_message: str) -> Optional[str]:
@@ -290,10 +294,9 @@ async def forgot_password(request_data: ForgotPasswordRequest):
         {"token_hash": token_hash, "user_id": user_id, "expires_at": expires_at}
     )
 
-    frontend_url = os.getenv("FRONTEND_URL", "http://localhost:5173").rstrip("/")
     reset_url = f"{frontend_url}/reset-password?token={quote(raw_token)}"
     try:
-        await asyncio.to_thread(send_password_reset_email, email, reset_url)
+        await send_password_reset_email(email, reset_url)
     except Exception:
         # Do not reveal whether an account exists or whether email delivery failed.
         logging.exception("Could not deliver password reset email")
@@ -353,7 +356,7 @@ async def login_user(user: User):
         max_age=SESSION_MAX_AGE,
         httponly=True,
         secure=COOKIE_SECURE,
-        samesite="lax",
+        samesite=COOKIE_SAMESITE,
         path="/",
     )
 
@@ -368,7 +371,7 @@ async def logout_user(request: Request):
         await sessions_collection.delete_one({"token_hash": token_hash})
     response = JSONResponse(content={"message": "Logout successful"})
     response.delete_cookie(
-        key="session_token", secure=COOKIE_SECURE, samesite="lax", path="/"
+        key="session_token", secure=COOKIE_SECURE, samesite=COOKIE_SAMESITE, path="/"
     )
     return response
 

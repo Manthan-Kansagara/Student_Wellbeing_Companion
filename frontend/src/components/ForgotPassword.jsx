@@ -2,8 +2,9 @@ import { useEffect, useState } from "react";
 import axios from "axios";
 import { Link } from "react-router-dom";
 import styles from "./PasswordReset.module.css";
+import { API_BASE_URL } from "../api";
 
-const API_URL = "http://localhost:8000";
+const API_URL = API_BASE_URL;
 
 export default function ForgotPassword() {
   const [email, setEmail] = useState("");

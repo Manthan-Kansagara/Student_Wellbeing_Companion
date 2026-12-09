@@ -2,6 +2,7 @@ import { useState } from "react";
 import axios from "axios";
 import { Link, useNavigate } from "react-router-dom";
 import styles from "./AuthForm.module.css";
+import { API_BASE_URL } from "../api";
 
 function formatValidationErrors(detail) {
   if (typeof detail === "string") return detail;
@@ -82,7 +83,7 @@ export default function AuthForm({ onLoginSuccess = () => {} }) {
       };
 
       const response = await axios.post(
-        `http://localhost:8000${endpoint}`,
+        `${API_BASE_URL}${endpoint}`,
         payload,
         {
           withCredentials: true,

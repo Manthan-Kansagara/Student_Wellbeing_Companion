@@ -1,0 +1,47 @@
+services:
+  - type: web
+    name: student-wellbeing-companion-api
+    runtime: python
+    plan: free
+    rootDir: Backend
+    buildCommand: uv sync --locked --no-dev
+    startCommand: uv run --no-sync uvicorn assignment.main:app --host 0.0.0.0 --port $PORT --app-dir src
+    healthCheckPath: /health/
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: COOKIE_SAMESITE
+        value: none
+      - key: DB_NAME
+        value: virtual_psychiatrist
+      - key: MODEL
+        value: groq/openai/gpt-oss-20b
+      - key: MONGO_URI
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: FRONTEND_URL
+        value: https://student-wellbeing-companion-frontend.onrender.com
+      - key: CORS_ORIGINS
+        value: https://student-wellbeing-companion-frontend.onrender.com
+      - key: BREVO_API_KEY
+        sync: false
+      - key: BREVO_SENDER_EMAIL
+        sync: false
+      - key: BREVO_SENDER_NAME
+        value: Student Wellbeing Companion
+      - key: GOOGLE_API_KEY
+        sync: false
+
+  - type: web
+    name: student-wellbeing-companion-frontend
+    runtime: static
+    plan: free
+    rootDir: frontend
+    buildCommand: npm ci && npm run build
+    staticPublishPath: dist
+    envVars:
+      - key: VITE_API_BASE_URL
+        value: https://student-wellbeing-companion-api.onrender.com
