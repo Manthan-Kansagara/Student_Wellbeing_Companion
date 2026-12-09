@@ -1,10 +1,11 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { NavLink, useNavigate } from "react-router-dom";
 import axios from "axios";
 
-const NavBar = ({ isAuthenticated, setIsAuthenticated }) => {
+const NavBar = () => {
   const navigate = useNavigate();
   const [isOpen, setIsOpen] = useState(false);
+  const profileMenuRef = useRef(null);
   const [theme, setTheme] = useState(() => {
     const storedTheme = localStorage.getItem("theme");
     if (storedTheme !== "dark" && storedTheme !== "light") {
@@ -14,50 +15,17 @@ const NavBar = ({ isAuthenticated, setIsAuthenticated }) => {
   });
 
   const handleLogout = async () => {
-    console.log("🔵 Logout initiated...");
-  
+    window.speechSynthesis?.cancel();
+    window.dispatchEvent(new Event("app:logout"));
     try {
-      const response = await axios.post(
-        "http://localhost:8000/logout/",
-        {},
-        {
-          withCredentials: true, // Ensure cookies are included
-          headers: {
-            "Content-Type": "application/json",
-          },
-        }
-      );
-  
-      console.log("✅ Logout API Response:", response.data);
-  
-      // 🔥 Clear chat data (if stored in local/session storage)
-      console.log("🗑️ Clearing chat history...");
-      localStorage.removeItem("chatHistory");
-      sessionStorage.removeItem("chatHistory");
-  
-      // 🔥 Clear all cookies (IMPORTANT)
-      console.log("🍪 Clearing cookies...");
-      document.cookie.split(";").forEach((cookie) => {
-        console.log("Deleting cookie:", cookie);
-        document.cookie = cookie
-          .replace(/^ +/, "")
-          .replace(/=.*/, `=;expires=${new Date(0).toUTCString()};path=/`);
-      });
-  
-      // 🔄 Update state and force UI refresh
-      console.log("🛑 Setting isAuthenticated to false...");
-      // setIsAuthenticated(false);
-  
-      // 🔄 Redirect to /auth (force refresh)
-      console.log("🔄 Redirecting to /auth...");
-      window.location.href = "/auth";
-  
+      await axios.post("http://localhost:8000/logout/", {}, { withCredentials: true });
     } catch (error) {
-      console.error("❌ Logout failed:", error);
+      console.error("Logout failed:", error);
+    } finally {
+      setIsOpen(false);
+      navigate("/auth");
     }
   };
-  
-
   useEffect(() => {
     if (theme === "dark") {
       document.documentElement.classList.add("dark");
@@ -69,30 +37,26 @@ const NavBar = ({ isAuthenticated, setIsAuthenticated }) => {
     localStorage.setItem("theme", theme);
   }, [theme]);
 
-  // const handleLogout = async () => {
-  //   try {
-  //     await axios.post("http://localhost:8000/logout/", {}, {
-  //       withCredentials: true,
-  //       headers: {
-  //         "Content-Type": "application/json"
-  //       }
-  //     });
-      
-  //     setIsAuthenticated(false);
-  //     setIsOpen(false);
-  //     navigate("/auth");
-  //   } catch (error) {
-  //     console.error("Logout failed:", error);
-  //     setIsAuthenticated(false);
-  //     setIsOpen(false);
-  //     navigate("/auth");
-  //   }
-  // };
+  useEffect(() => {
+    const closeOnEscape = (event) => {
+      if (event.key === "Escape") setIsOpen(false);
+    };
+    const closeOnOutsideClick = (event) => {
+      if (!profileMenuRef.current?.contains(event.target)) setIsOpen(false);
+    };
+
+    document.addEventListener("keydown", closeOnEscape);
+    document.addEventListener("mousedown", closeOnOutsideClick);
+    return () => {
+      document.removeEventListener("keydown", closeOnEscape);
+      document.removeEventListener("mousedown", closeOnOutsideClick);
+    };
+  }, []);
 
   return (
     <>
       <nav
-        className="h-[8vh] md:h-[10vh] flex flex-row justify-between items-center px-5
+        className="sticky top-0 z-40 h-[8vh] w-full md:h-[10vh] flex flex-row justify-between items-center px-5
           bg-blue-50 text-gray-700
           dark:bg-gradient-to-b dark:from-gray-900 dark:to-gray-800 dark:text-gray-300 gap-6"
       >
@@ -100,7 +64,7 @@ const NavBar = ({ isAuthenticated, setIsAuthenticated }) => {
           
 
           <NavLink
-            to="/"
+            to="/home"
             className="bg-clip-text text-transparent font-bold text-xl
             bg-gradient-to-r from-blue-400 to-blue-900
             dark:bg-gradient-to-r dark:from-gray-200 dark:to-blue-500 
@@ -140,49 +104,49 @@ const NavBar = ({ isAuthenticated, setIsAuthenticated }) => {
             </svg>
           </button>
 
-          {isAuthenticated ? (
-            <>
-              <div
-                className="relative flex items-center"
-                onMouseEnter={() => setIsOpen(true)}
-                onMouseLeave={() => setIsOpen(false)}
-              >
-                <div className="h-8 w-8 bg-gradient-to-br from-blue-500 to-blue-800 text-white rounded-full flex justify-center items-center hover:scale-110 cursor-pointer">
-                  U
-                </div>
-
-                {isOpen && (
-                  <div className="backdrop-blur-[1px] absolute top-8 left-0 w-32 bg-white/10 shadow-lg rounded-md overflow-hidden border border-white/10">
-                    <button
-                      onClick={() => navigate("/profile")}
-                      className="w-full px-4 py-2 text-left hover:bg-blue-500/15"
-                    >
-                      Profile
-                    </button>
-                    <button 
-                      onClick={handleLogout}
-                      className="text-red-500 w-full px-4 py-2 text-left hover:bg-blue-500/15"
-                    >
-                      Logout
-                    </button>
-                  </div>
-                )}
-              </div>
-              <button
-                onClick={handleLogout}
-                className="px-3 py-1 text-red-500 bg-gradient-to-br from-red-400/20 to-red-800/20 border border-red-500/10 rounded-md flex justify-center items-center hover:bg-red-500/15"
-              >
-                Logout
-              </button>
-            </>
-          ) : (
-            <NavLink
-              onClick={handleLogout}
-              className="px-3 py-1 text-blue-500 bg-gradient-to-br from-blue-400/20 to-blue-800/20 border border-blue-500/10 rounded-md flex justify-center items-center hover:bg-blue-500/15"
+          <div
+            ref={profileMenuRef}
+            className="relative z-50 flex shrink-0 items-center"
+            onMouseEnter={() => setIsOpen(true)}
+            onMouseLeave={() => setIsOpen(false)}
+          >
+            <button
+              type="button"
+              aria-label="Open profile menu"
+              aria-haspopup="menu"
+              aria-expanded={isOpen}
+              onFocus={() => setIsOpen(true)}
+              onClick={() => setIsOpen(true)}
+              className="flex h-9 w-9 items-center justify-center rounded-full bg-gradient-to-br from-blue-500 to-blue-800 text-white shadow-sm outline-none ring-blue-300 focus-visible:ring-2"
             >
-              Logout
-            </NavLink>
-          )}
+              U
+            </button>
+
+            {isOpen && (
+              <div
+                role="menu"
+                className="absolute right-0 top-full z-50 w-40 overflow-hidden rounded-lg border border-gray-200 bg-white text-gray-700 shadow-xl dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200"
+              >
+                <button
+                  role="menuitem"
+                  onClick={() => {
+                    setIsOpen(false);
+                    navigate("/profile");
+                  }}
+                  className="w-full px-4 py-2.5 text-left transition-colors hover:bg-blue-500/10 focus:bg-blue-500/10 focus:outline-none"
+                >
+                  Profile
+                </button>
+                <button
+                  role="menuitem"
+                  onClick={handleLogout}
+                  className="w-full px-4 py-2.5 text-left text-red-500 transition-colors hover:bg-red-500/10 focus:bg-red-500/10 focus:outline-none"
+                >
+                  Logout
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </nav>
     </>

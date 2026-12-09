@@ -1,33 +1,64 @@
 import { useState } from "react";
 import axios from "axios";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import styles from "./AuthForm.module.css";
+
+function formatValidationErrors(detail) {
+  if (typeof detail === "string") return detail;
+  if (!Array.isArray(detail)) return "Please check the information and try again.";
+
+  return detail
+    .map((issue) => {
+      const field = issue.loc?.at(-1);
+      if (field === "username") return "Username must be 3–64 characters.";
+      if (field === "password") return "Password must be 8–128 characters.";
+      if (field === "email") {
+        return issue.msg === "Field required"
+          ? "Email is required for password recovery."
+          : "Enter a valid email address.";
+      }
+      return issue.msg || "Please check the information and try again.";
+    })
+    .join(" ");
+}
 
 export default function AuthForm({ onLoginSuccess = () => {} }) {
   const [isLogin, setIsLogin] = useState(true);
   const [username, setUsername] = useState("");
+  const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
+  const [success, setSuccess] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const navigate = useNavigate();
-
-  // Logout function - clears cookies via backend
-
 
   const handleIsLogin = () => {
     setIsLogin(!isLogin);
     setUsername("");
+    setEmail("");
     setPassword("");
     setError("");
+    setSuccess("");
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError("");
+    setSuccess("");
     setIsSubmitting(true);
 
     if (!username.trim()) {
       setError("Username is required");
+      setIsSubmitting(false);
+      return;
+    }
+    if (username.trim().length < 3 || username.trim().length > 64) {
+      setError("Username must be 3–64 characters.");
+      setIsSubmitting(false);
+      return;
+    }
+    if (!isLogin && !email.trim()) {
+      setError("Email is required for password recovery");
       setIsSubmitting(false);
       return;
     }
@@ -36,12 +67,18 @@ export default function AuthForm({ onLoginSuccess = () => {} }) {
       setIsSubmitting(false);
       return;
     }
+    if (password.trim().length < 8 || password.trim().length > 128) {
+      setError("Password must be 8–128 characters.");
+      setIsSubmitting(false);
+      return;
+    }
 
     try {
       const endpoint = isLogin ? "/login/" : "/register/";
       const payload = {
         username: username.trim(),
-        password: password.trim()
+        password: password.trim(),
+        ...(!isLogin ? { email: email.trim() } : {})
       };
 
       const response = await axios.post(
@@ -55,6 +92,14 @@ export default function AuthForm({ onLoginSuccess = () => {} }) {
         }
       );
 
+      if (!isLogin) {
+        setIsLogin(true);
+        setPassword("");
+        setEmail("");
+        setSuccess("Account created successfully. Please log in to continue.");
+        return;
+      }
+
       if (typeof onLoginSuccess === "function") {
         onLoginSuccess(response.data);
       }
@@ -65,7 +110,7 @@ export default function AuthForm({ onLoginSuccess = () => {} }) {
       if (error.response) {
         const serverError = error.response.data;
         if (serverError.detail) {
-          setError(serverError.detail);
+          setError(formatValidationErrors(serverError.detail));
         } else if (serverError.non_field_errors) {
           setError(serverError.non_field_errors.join(", "));
         } else if (serverError.username) {
@@ -102,23 +147,53 @@ export default function AuthForm({ onLoginSuccess = () => {} }) {
             <h2 className="bg-gradient-to-br from-[#fce7d6] to-blue-500 bg-clip-text text-transparent font-bold text-3xl transition duration-300 ease-in-out hover:-translate-y-1.5">
               {isLogin ? "Welcome Back" : "Create Account"}
             </h2>
+            <p className="text-xs text-gray-400">
+              Username: 3–64 characters · Password: 8–128 characters
+              {!isLogin && " · A valid email is required for recovery"}
+            </p>
 
             {error && (
-              <div className="text-red-400 text-sm w-full text-left pl-1">
+              <div role="alert" className="text-red-400 text-sm w-full text-left pl-1">
                 {error}
+              </div>
+            )}
+            {success && (
+              <div role="status" className="text-emerald-300 text-sm w-full text-left pl-1">
+                {success}
               </div>
             )}
 
             <input
               placeholder="Username"
               value={username}
+              autoComplete="username"
+              minLength={3}
+              maxLength={64}
+              required
               onChange={(e) => setUsername(e.target.value)}
               className="w-full bg-white/5 px-5 h-10 rounded-lg focus:outline-0 border-2 border-transparent hover:border-blue-500/40 focus:border-blue-500 text-gray-200"
             />
+            {!isLogin && (
+              <input
+                type="email"
+                placeholder="Email (for password recovery)"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                autoComplete="email"
+                minLength={5}
+                maxLength={254}
+                required
+                className="w-full bg-white/5 px-5 h-10 rounded-lg focus:outline-0 border-2 border-transparent hover:border-blue-500/40 focus:border-blue-500 text-gray-200"
+              />
+            )}
             <input
               type="password"
               placeholder="Password"
               value={password}
+              autoComplete={isLogin ? "current-password" : "new-password"}
+              minLength={8}
+              maxLength={128}
+              required
               onChange={(e) => setPassword(e.target.value)}
               className="w-full bg-white/5 px-5 h-10 rounded-lg focus:outline-0 border-2 border-transparent hover:border-blue-500/40 focus:border-blue-500 text-gray-200"
             />
@@ -160,16 +235,27 @@ export default function AuthForm({ onLoginSuccess = () => {} }) {
             <h2 className="bg-gradient-to-br from-[#fce7d6] to-blue-500 bg-clip-text text-transparent font-bold text-3xl transition duration-300 ease-in-out hover:-translate-y-1.5">
               {isLogin ? "Welcome Back" : "Create Account"}
             </h2>
+            <p className="text-xs text-gray-400">
+              Username: 3–64 characters · Password: 8–128 characters
+            </p>
 
             {error && (
-              <div className="text-red-400 text-sm w-full text-left pl-1">
+              <div role="alert" className="text-red-400 text-sm w-full text-left pl-1">
                 {error}
+              </div>
+            )}
+            {success && (
+              <div role="status" className="text-emerald-300 text-sm w-full text-left pl-1">
+                {success}
               </div>
             )}
 
             <input
               placeholder="Username"
               value={username}
+              minLength={3}
+              maxLength={64}
+              required
               onChange={(e) => setUsername(e.target.value)}
               className="w-full bg-white/5 px-5 h-10 rounded-lg focus:outline-0 border-2 border-transparent hover:border-blue-500/40 focus:border-blue-500 text-gray-200"
             />
@@ -177,6 +263,9 @@ export default function AuthForm({ onLoginSuccess = () => {} }) {
               type="password"
               placeholder="Password"
               value={password}
+              minLength={8}
+              maxLength={128}
+              required
               onChange={(e) => setPassword(e.target.value)}
               className="w-full bg-white/5 px-5 h-10 rounded-lg focus:outline-0 border-2 border-transparent hover:border-blue-500/40 focus:border-blue-500 text-gray-200"
             />
@@ -191,13 +280,13 @@ export default function AuthForm({ onLoginSuccess = () => {} }) {
               >
                 {isSubmitting ? "Processing..." : "Login"}
               </button>
-              <a
-                href="#"
+              <Link
+                to="/forgot-password"
                 className="text-left ml-1 text-gray-400 
                 transition-all duration-300 ease-in-out hover:tracking-[1px]"
               >
                 Forgot your password?
-              </a>
+              </Link>
             </div>
             <div className="px-10 flex items-center gap-2 w-full">
               <hr className="flex-grow text-white/30" />
