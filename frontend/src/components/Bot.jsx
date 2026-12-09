@@ -1,16 +1,6 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Mic, Square, Volume2, VolumeX, Video, VideoOff } from "lucide-react";
-import { GoogleGenerativeAI } from '@google/generative-ai';
-import NavBar from "./NavBar";
-import EmotionDetector from "./EmotionDetector";
-
-import dotenv from 'dotenv';
-dotenv.config();
-import { GoogleGenerativeAI } from '@google/generative-ai';
-
-const genAI = new GoogleGenerativeAI(process.env.GOOGLE_API_KEY);
-const model = genAI.getGenerativeModel({ model: 'gemini-1.5-pro' });
+import { Mic, Square, Trash2, Volume2, VolumeX } from "lucide-react";
 
 
 const Bot = () => {
@@ -19,22 +9,50 @@ const Bot = () => {
   const [error, setError] = useState(null);
   const [message, setMessage] = useState("");
   const [isSending, setIsSending] = useState(false);
-  const [isTyping, setIsTyping] = useState(false);
+  const [isDeletingHistory, setIsDeletingHistory] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
-  const [emotionDetectorActive, setEmotionDetectorActive] = useState(true);
-  const [detectedEmotion, setDetectedEmotion] = useState(null);
   const textareaRef = useRef(null);
   const [isScrollable, setIsScrollable] = useState(false);
   const messagesEndRef = useRef(null);
   const mediaRecorderRef = useRef(null);
   const chunksRef = useRef([]);
   const synthRef = useRef(window.speechSynthesis);
-  const emotionDetectorRef = useRef(null);
+  const utteranceRef = useRef(null);
+  const isMountedRef = useRef(true);
+  const isLeavingRef = useRef(false);
   const navigate = useNavigate();
 
   useEffect(() => {
-    fetchChatHistory();
+    isMountedRef.current = true;
+    isLeavingRef.current = false;
+    const speechSynthesis = synthRef.current;
+    const stopForLogout = () => {
+      isLeavingRef.current = true;
+      speechSynthesis?.cancel();
+      utteranceRef.current = null;
+      const recorder = mediaRecorderRef.current;
+      if (recorder) {
+        recorder.onstop = null;
+        if (recorder.state !== "inactive") recorder.stop();
+        recorder.stream?.getTracks().forEach((track) => track.stop());
+      }
+    };
+    window.addEventListener("app:logout", stopForLogout);
+
+    return () => {
+      window.removeEventListener("app:logout", stopForLogout);
+      isMountedRef.current = false;
+      speechSynthesis?.cancel();
+      utteranceRef.current = null;
+
+      const recorder = mediaRecorderRef.current;
+      if (recorder) {
+        recorder.onstop = null;
+        if (recorder.state !== "inactive") recorder.stop();
+        recorder.stream?.getTracks().forEach((track) => track.stop());
+      }
+    };
   }, []);
 
   useEffect(() => {
@@ -45,7 +63,7 @@ const Bot = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   };
 
-  const fetchChatHistory = async () => {
+  const fetchChatHistory = useCallback(async () => {
     try {
       setLoading(true);
       setError(null);
@@ -77,7 +95,6 @@ const Bot = () => {
               type: "user",
               content: msg.user,
               timestamp: new Date(),
-              emotion: msg.emotion || null,
             });
           }
           if (msg.bot) {
@@ -98,7 +115,11 @@ const Bot = () => {
     } finally {
       setLoading(false);
     }
-  };
+  }, [navigate]);
+
+  useEffect(() => {
+    fetchChatHistory();
+  }, [fetchChatHistory]);
 
   const handleInput = (e) => {
     setMessage(e.target.value);
@@ -120,6 +141,10 @@ const Bot = () => {
   const startRecording = async () => {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (!isMountedRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       mediaRecorderRef.current = new MediaRecorder(stream);
       chunksRef.current = [];
 
@@ -130,6 +155,7 @@ const Bot = () => {
       };
 
       mediaRecorderRef.current.onstop = async () => {
+        if (!isMountedRef.current) return;
         const audioBlob = new Blob(chunksRef.current, { type: "audio/webm" });
         await processVoiceInput(audioBlob);
       };
@@ -152,88 +178,50 @@ const Bot = () => {
 
   const processVoiceInput = async (audioBlob) => {
     try {
-      // Convert the audio blob to base64
-      const audioBase64 = await audioBlobToBase64(audioBlob);
-  
-      // Send the audio to Google Gemini for transcription
-      const result = await model.generateContent([
-        { text: "Transcribe this WebM audio file:" },
-        { inlineData: { mimeType: "audio/webm", data: audioBase64 } },
-      ]);
-  
-      // Extract the transcription from the response
-      const textResponse = await result.response.text();
-      if (textResponse) {
-        setMessage(textResponse); // Set the transcribed text in the input box
-        await handleSendMessage(textResponse); // Send the transcribed text as a message
+      const formData = new FormData();
+      formData.append("file", audioBlob, "voice.webm");
+      const response = await fetch("http://localhost:8000/transcribe-audio/", {
+        method: "POST",
+        credentials: "include",
+        body: formData,
+      });
+      if (!response.ok) {
+        throw new Error(`Transcription failed: ${response.status}`);
+      }
+      const { text } = await response.json();
+      if (text?.trim() && isMountedRef.current) {
+        setMessage(text.trim());
+        await handleSendMessage(text.trim());
       }
     } catch (error) {
-      console.error("Error processing voice input with Gemini:", error);
-      setError("Failed to process voice input with Gemini.");
+      console.error("Error processing voice input:", error);
+      setError(error.message || "Failed to process voice input.");
     }
-  };
-  
-  // Helper function to convert audio blob to base64
-  const audioBlobToBase64 = (blob) => {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        const base64data = reader.result?.toString().split(",")[1];
-        resolve(base64data || "");
-      };
-      reader.onerror = reject;
-      reader.readAsDataURL(blob);
-    });
   };
 
   const speakResponse = (text) => {
-    if (synthRef.current) {
-      synthRef.current.cancel();
-      const utterance = new SpeechSynthesisUtterance(text);
-      utterance.onstart = () => setIsSpeaking(true);
-      utterance.onend = () => setIsSpeaking(false);
-      synthRef.current.speak(utterance);
-    }
+    if (!synthRef.current || !isMountedRef.current || isLeavingRef.current) return;
+    synthRef.current.cancel();
+    const utterance = new SpeechSynthesisUtterance(text);
+    utteranceRef.current = utterance;
+    utterance.onstart = () => {
+      if (isMountedRef.current) setIsSpeaking(true);
+    };
+    const finishSpeaking = () => {
+      if (utteranceRef.current === utterance) utteranceRef.current = null;
+      if (isMountedRef.current) setIsSpeaking(false);
+    };
+    utterance.onend = finishSpeaking;
+    utterance.onerror = finishSpeaking;
+    synthRef.current.speak(utterance);
   };
 
   const stopSpeaking = () => {
     if (synthRef.current) {
       synthRef.current.cancel();
+      utteranceRef.current = null;
       setIsSpeaking(false);
     }
-  };
-
-  // Handle emotion detection from webcam
-  const handleEmotionDetected = async (imageData) => {
-    try {
-      // Call the backend to analyze the emotion
-      const response = await fetch("http://localhost:8000/analyze-emotion/", {
-        method: "POST",
-        credentials: "include",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ image_data: imageData }),
-      });
-
-      if (!response.ok) {
-        throw new Error(`Failed to analyze emotion: ${response.status}`);
-      }
-
-      const data = await response.json();
-      setDetectedEmotion(data);
-      
-      // Update the emotion in the EmotionDetector component
-      if (emotionDetectorRef.current) {
-        emotionDetectorRef.current.updateEmotion(data.emotion);
-      }
-    } catch (err) {
-      console.error("Error analyzing emotion:", err);
-    }
-  };
-
-  const toggleEmotionDetector = () => {
-    setEmotionDetectorActive(prev => !prev);
   };
 
   const handleSendMessage = async (voiceText = null) => {
@@ -249,19 +237,10 @@ const Bot = () => {
       type: "user",
       content: messageToSend,
       timestamp: new Date(),
-      emotion: detectedEmotion,
     };
 
     try {
       setMessages((prev) => [...prev, userMessage]);
-
-      // Trigger a facial expression capture before sending message
-      if (emotionDetectorActive) {
-        // Force a capture now for the current message
-        if (emotionDetectorRef.current) {
-          emotionDetectorRef.current.triggerCapture();
-        }
-      }
 
       const response = await fetch("http://localhost:8000/chat/", {
         method: "POST",
@@ -269,10 +248,7 @@ const Bot = () => {
         headers: {
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ 
-          text: messageToSend,
-          image_data: emotionDetectorActive ? await getCurrentFrame() : null 
-        }),
+        body: JSON.stringify({ text: messageToSend }),
       });
 
       if (!response.ok) {
@@ -280,45 +256,61 @@ const Bot = () => {
       }
 
       const data = await response.json();
+      if (!isMountedRef.current || isLeavingRef.current) return;
 
       const botResponse = {
         id: `bot-${tempId}`,
         type: "bot",
         content: data.response || "No response received",
         timestamp: new Date(),
-        detectedEmotion: data.detected_emotion || null,
       };
 
       setMessages((prev) => [...prev, botResponse]);
 
-      if (data.response) {
+      if (data.response && isMountedRef.current) {
         speakResponse(data.response);
       }
 
       setMessage("");
     } catch (err) {
+      if (!isMountedRef.current) return;
       console.error("Error sending message:", err);
       setError(err.message || "Failed to send message");
       setMessages((prev) => prev.filter((msg) => msg.id !== `user-${tempId}`));
     } finally {
-      setIsSending(false);
+      if (isMountedRef.current) setIsSending(false);
     }
   };
 
-  // Capture current webcam frame
-  const getCurrentFrame = async () => {
-    if (!emotionDetectorActive) return null;
-    
-    const video = document.querySelector('video');
-    if (!video || video.readyState !== 4) return null;
-    
-    const canvas = document.createElement('canvas');
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
-    const ctx = canvas.getContext('2d');
-    ctx.drawImage(video, 0, 0);
-    
-    return canvas.toDataURL('image/jpeg');
+  const deleteChatHistory = async () => {
+    if (isDeletingHistory || isSending || messages.length === 0) return;
+    const confirmed = window.confirm(
+      "Delete your entire chat history? This cannot be undone."
+    );
+    if (!confirmed) return;
+
+    setIsDeletingHistory(true);
+    setError(null);
+    try {
+      const response = await fetch("http://localhost:8000/chat/", {
+        method: "DELETE",
+        credentials: "include",
+      });
+      if (response.status === 401) {
+        navigate("/auth");
+        return;
+      }
+      if (!response.ok) {
+        throw new Error(`Failed to delete chat history: ${response.status}`);
+      }
+      if (isMountedRef.current) setMessages([]);
+    } catch (deleteError) {
+      if (isMountedRef.current) {
+        setError(deleteError.message || "Failed to delete chat history.");
+      }
+    } finally {
+      if (isMountedRef.current) setIsDeletingHistory(false);
+    }
   };
 
   const formatTimestamp = (date) => {
@@ -335,22 +327,6 @@ const Bot = () => {
     });
   };
 
-  // Get emotion icon
-  const getEmotionIcon = (emotion) => {
-    if (!emotion) return "😐";
-    
-    switch(emotion.emotion) {
-      case "happy": return "😊";
-      case "sad": return "😢";
-      case "angry": return "😠";
-      case "fear": return "😨";
-      case "surprise": return "😲";
-      case "disgust": return "🤢";
-      case "neutral": return "😐";
-      default: return "😐";
-    }
-  };
-
   if (loading) {
     return (
       <div className="flex justify-center items-center min-h-[90vh] bg-gradient-to-br from-blue-100 to-purple-200 dark:bg-gradient-to-br dark:from-gray-800 dark:to-gray-950">
@@ -364,9 +340,8 @@ const Bot = () => {
 
   return (
     <>
-    <NavBar />
-      <div className="flex flex-col items-center min-h-[90vh] bg-gradient-to-br from-blue-100 to-purple-200 dark:bg-gradient-to-br dark:from-gray-800 dark:to-gray-950 pb-20">
-        <div className="bg-gradient-to-r from-yellow-600 via-pink-600 to-blue-600 dark:bg-gradient-to-r dark:from-yellow-500 dark:via-pink-500 dark:to-blue-500 bg-clip-text text-transparent font-semibold text-2xl text-center mt-3 mb-2">
+      <div className="flex h-[calc(100dvh-8vh)] min-h-[420px] flex-col items-center overflow-hidden bg-gradient-to-br from-blue-100 to-purple-200 dark:bg-gradient-to-br dark:from-gray-800 dark:to-gray-950 md:h-[calc(100dvh-10vh)]">
+        <div className="shrink-0 bg-gradient-to-r from-yellow-600 via-pink-600 to-blue-600 dark:bg-gradient-to-r dark:from-yellow-500 dark:via-pink-500 dark:to-blue-500 bg-clip-text text-transparent font-semibold text-2xl text-center mt-3 mb-2">
           Mental Health Assistant
         </div>
 
@@ -376,26 +351,21 @@ const Bot = () => {
           </div>
         )}
 
-        {/* Emotion detector toggle and display */}
-        <div className="absolute top-20 right-4 flex flex-col items-end gap-2">
-          <button 
-            onClick={toggleEmotionDetector}
-            className="bg-white/80 dark:bg-gray-800/80 p-2 rounded-full shadow-md hover:bg-white dark:hover:bg-gray-700"
-            title={emotionDetectorActive ? "Disable emotion detection" : "Enable emotion detection"}
-          >
-            {emotionDetectorActive ? <VideoOff size={20} /> : <Video size={20} />}
-          </button>
-          
-          {emotionDetectorActive && (
-            <EmotionDetector 
-              ref={emotionDetectorRef}
-              onEmotionDetected={handleEmotionDetected} 
-              isActive={emotionDetectorActive} 
-            />
-          )}
-        </div>
+        {messages.length > 0 && (
+          <div className="flex w-[90%] max-w-[800px] shrink-0 justify-end pb-2">
+            <button
+              type="button"
+              onClick={deleteChatHistory}
+              disabled={isDeletingHistory || isSending}
+              className="inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm text-red-700 transition-colors hover:bg-white/60 disabled:cursor-not-allowed disabled:opacity-50 dark:text-red-300 dark:hover:bg-gray-800/60"
+            >
+              <Trash2 className="h-4 w-4" />
+              {isDeletingHistory ? "Deleting…" : "Delete chat"}
+            </button>
+          </div>
+        )}
 
-        <div className="flex flex-col gap-4 w-[90%] md:w-[800px] h-[70vh] overflow-y-auto mb-4">
+        <div className="flex min-h-0 w-[90%] max-w-[800px] flex-1 flex-col gap-4 overflow-y-auto overscroll-contain px-1 pb-4">
           {messages.length > 0 ? (
             messages.map((msg) => (
               <div
@@ -406,14 +376,9 @@ const Bot = () => {
                     : "self-start bg-gradient-to-br from-sky-200 to-indigo-100 dark:from-gray-700 dark:to-gray-600 text-gray-800 dark:text-gray-100 rounded-tl-none"
                 }`}
               >
-                <div className="flex justify-between items-center mb-1">
+                <div className="flex items-center justify-between gap-6 mb-1">
                   <div className="flex items-center gap-2">
-                    <span className="font-semibold text-xs">{msg.type === "user" ? "You" : "Assistant"}</span>
-                    {msg.emotion && (
-                      <span title={`Detected: ${msg.emotion.emotion}`} className="text-sm">
-                        {getEmotionIcon(msg.emotion)}
-                      </span>
-                    )}
+                    <span className="shrink-0 font-semibold text-xs">{msg.type === "user" ? "You" : "Assistant"}</span>
                   </div>
                   <div className="flex items-center gap-2">
                     {msg.type === "bot" && (
@@ -433,7 +398,7 @@ const Bot = () => {
                         </button>
                       )
                     )}
-                    <span className="text-xs opacity-70">{formatTimestamp(msg.timestamp)}</span>
+                    <span className="whitespace-nowrap text-xs opacity-70">{formatTimestamp(msg.timestamp)}</span>
                   </div>
                 </div>
                 <div className="whitespace-pre-wrap">{msg.content}</div>
@@ -444,11 +409,11 @@ const Bot = () => {
               No conversations found. Start a conversation below!
             </div>
           )}
-          <div ref={messagesEndRef} className="mb-8" />
+          <div ref={messagesEndRef} />
         </div>
 
-        <div className="fixed bottom-8 w-[90%] md:w-[800px] px-4">
-          <div className={`${isTyping ? "bg-gradient-to-tr from-blue-500 to-purple-500" : ""} p-[2px] rounded-2xl`}>
+        <div className="w-[90%] max-w-[800px] shrink-0 px-1 pb-4">
+          <div className="p-[2px] rounded-2xl">
             <div className="bg-sky-100 dark:bg-gray-900 rounded-2xl">
               <div className="flex items-center gap-2 px-3 py-2">
                 {isRecording ? (
@@ -468,7 +433,7 @@ const Bot = () => {
                 )}
                 <textarea
                   ref={textareaRef}
-                  className={`bg-transparent text-gray-800 dark:text-gray-300 focus:outline-0 focus:border-0 p-3 pb-10 transition-all resize-none max-h-40 w-full font-semibold dark:font-normal ${
+                  className={`bg-transparent text-gray-800 dark:text-gray-300 focus:outline-0 focus:border-0 p-3 transition-all resize-none max-h-40 w-full font-semibold dark:font-normal ${
                     isScrollable ? "overflow-y-auto" : "overflow-hidden"
                   }`}
                   placeholder="Share how you're feeling today..."
