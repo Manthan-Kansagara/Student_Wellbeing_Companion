@@ -1,11 +1,9 @@
 import React from "react";
-import NavBar from "./NavBar";
 import { NavLink } from "react-router-dom";
 
 const NotFound = () => {
   return (
     <div className="h-[100vh]">
-      <NavBar />
       <div
         className="h-[90%] flex flex-col justify-center items-center
       dark:bg-gradient-to-tr dark:from-gray-950 dark:to-gray-800
