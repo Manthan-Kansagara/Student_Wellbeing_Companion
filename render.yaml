@@ -38,7 +38,6 @@ services:
   - type: web
     name: student-wellbeing-companion-frontend
     runtime: static
-    plan: free
     rootDir: frontend
     buildCommand: npm ci && npm run build
     staticPublishPath: dist
