@@ -1,29 +1,36 @@
-import os
+import asyncio
+import hashlib
+import hmac
 import logging
 import base64
-import cv2
-import numpy as np
-from fastapi import FastAPI, HTTPException, Request, Depends, File, UploadFile, Form
+import os
+import re
+import secrets
+import smtplib
+import httpx
+from fastapi import FastAPI, HTTPException, Request, Depends, File, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
-from motor.motor_asyncio import AsyncIOMotorClient
-from typing import Dict, List, Optional
+from pydantic import BaseModel, Field
+from pymongo import AsyncMongoClient
+from typing import Optional
 from dotenv import load_dotenv
 from crewai.crews.crew_output import CrewOutput
 from bson import ObjectId
-from assignment.crew import Assignment
-from datetime import datetime
-import cv2
-import random  
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from email.message import EmailMessage
+from urllib.parse import quote
 
-load_dotenv()
+load_dotenv(Path(__file__).resolve().parents[2] / ".env")
+
+from assignment.crew import Assignment
 
 app = FastAPI()
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"], 
+    allow_origins=["http://localhost:5173"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -33,182 +40,390 @@ logging.basicConfig(level=logging.INFO)
 
 crew_instance = Assignment().crew()
 
-MONGO_URI = os.getenv("MONGO_URI")
-DB_NAME = os.getenv("DB_NAME")
+MONGO_URI = os.getenv("MONGO_URI", "mongodb://localhost:27017")
+DB_NAME = os.getenv("DB_NAME", "virtual_psychiatrist")
+COOKIE_SECURE = os.getenv("COOKIE_SECURE", "false").lower() == "true"
+SESSION_MAX_AGE = 60 * 60 * 24 * 7
+MAX_AUDIO_BYTES = 10 * 1024 * 1024
 
-client = AsyncIOMotorClient(MONGO_URI)
+client = AsyncMongoClient(MONGO_URI)
 db = client[DB_NAME]
 collection = db["users"]
 chat_collection = db["chat_history"]
-emotion_collection = db["emotion_data"]
+sessions_collection = db["sessions"]
+password_reset_collection = db["password_reset_tokens"]
 
-face_cascade = cv2.CascadeClassifier(cv2.data.haarcascades + 'haarcascade_frontalface_default.xml')
+
+@app.get("/health/")
+async def health_check():
+    return {"status": "ok"}
+
 
 class User(BaseModel):
-    username: str
-    password: str
+    username: str = Field(min_length=3, max_length=64)
+    password: str = Field(min_length=8, max_length=128)
 
-class UserInDB(User):
+
+class RegisterUser(User):
+    email: str = Field(
+        min_length=5, max_length=254, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
+    )
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: str = Field(
+        min_length=5, max_length=254, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
+    )
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str = Field(min_length=32, max_length=256)
+    new_password: str = Field(min_length=8, max_length=128)
+
+
+class RecoveryEmailRequest(BaseModel):
+    email: str = Field(
+        min_length=5, max_length=254, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
+    )
+    current_password: str = Field(min_length=8, max_length=128)
+
+
+class UserPublic(BaseModel):
     id: str
+    username: str
+
 
 class Message(BaseModel):
-    text: str
-    image_data: Optional[str] = None 
+    text: str = Field(min_length=1, max_length=4000)
 
-class EmotionData(BaseModel):
-    emotion: str
-    confidence: float
 
-async def analyze_facial_expression(image_data: str) -> Dict:
+def hash_password(password: str) -> str:
+    salt = secrets.token_bytes(16)
+    digest = hashlib.scrypt(
+        password.encode("utf-8"),
+        salt=salt,
+        n=2**14,
+        r=8,
+        p=1,
+        dklen=32,
+        maxmem=64 * 1024 * 1024,
+    )
+    return "scrypt$16384$8$1${}${}".format(
+        base64.urlsafe_b64encode(salt).decode("ascii"),
+        base64.urlsafe_b64encode(digest).decode("ascii"),
+    )
+
+
+def verify_password(password: str, encoded: str) -> bool:
     try:
-        
-        image_bytes = base64.b64decode(image_data.split(',')[1] if ',' in image_data else image_data)
-        nparr = np.frombuffer(image_bytes, np.uint8)
-        img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
-        
-        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-        
-        faces = face_cascade.detectMultiScale(gray, 1.1, 4)
-        
-        if len(faces) > 0:
-            
-            x, y, w, h = max(faces, key=lambda rect: rect[2] * rect[3])
-            face_roi = gray[y:y+h, x:x+w]
-            
-            avg_intensity = np.mean(face_roi)
-            std_intensity = np.std(face_roi)
-            
-            
-            emotions = {
-                "happy": 0.0,
-                "sad": 0.0,
-                "angry": 0.0,
-                "neutral": 0.0,
-                "surprise": 0.0
-            }
-            
-            
-            if avg_intensity > 100:
-                emotions["happy"] = 0.5 + (std_intensity / 200)
-                emotions["surprise"] = 0.3 + (std_intensity / 300)
-            else:
-                emotions["sad"] = 0.4 + ((100 - avg_intensity) / 200)
-                emotions["angry"] = 0.3 + ((100 - avg_intensity) / 250)
-            
-            emotions["neutral"] = 0.5 - (std_intensity / 200)
-            
-            total = sum(emotions.values())
-            emotions = {k: v/total for k, v in emotions.items()}
-            
-            predominant_emotion = max(emotions.items(), key=lambda x: x[1])
-            
-            return {
-                "emotion": predominant_emotion[0],
-                "confidence": float(predominant_emotion[1])
-            }
-        else:
-            logging.info("No face detected in the image")
-            return {"emotion": "neutral", "confidence": 1.0}
-            
-    except Exception as e:
-        logging.error(f"Error analyzing facial expression: {e}")
-        emotions = ["happy", "sad", "angry", "neutral", "surprise"]
-        return {"emotion": random.choice(emotions), "confidence": 0.7}
+        algorithm, n, r, p, salt_text, digest_text = encoded.split("$", 5)
+        if algorithm != "scrypt":
+            return False
+        salt = base64.urlsafe_b64decode(salt_text.encode("ascii"))
+        expected = base64.urlsafe_b64decode(digest_text.encode("ascii"))
+        actual = hashlib.scrypt(
+            password.encode("utf-8"),
+            salt=salt,
+            n=int(n),
+            r=int(r),
+            p=int(p),
+            dklen=len(expected),
+            maxmem=64 * 1024 * 1024,
+        )
+        return hmac.compare_digest(actual, expected)
+    except (ValueError, TypeError):
+        return False
 
-async def get_chatbot_response(user_id: str, user_message: str, emotion_data: Dict = None) -> str:
+
+def send_password_reset_email(recipient: str, reset_url: str) -> None:
+    smtp_host = os.getenv("SMTP_HOST")
+    smtp_port = int(os.getenv("SMTP_PORT", "587"))
+    smtp_username = os.getenv("SMTP_USERNAME")
+    smtp_password = os.getenv("SMTP_PASSWORD")
+    sender = os.getenv("SMTP_FROM_EMAIL") or smtp_username
+
+    if not smtp_host or not sender:
+        if os.getenv("APP_ENV", "development").lower() == "production":
+            raise RuntimeError("SMTP email delivery is not configured")
+        logging.warning("Local password reset link for %s: %s", recipient, reset_url)
+        return
+
+    message = EmailMessage()
+    message["Subject"] = "Reset your AI Virtual Psychiatrist password"
+    message["From"] = sender
+    message["To"] = recipient
+    message.set_content(
+        "We received a request to reset your password. "
+        "Use the link below within 30 minutes. If you did not request this, "
+        "you can ignore this email.\n\n"
+        f"{reset_url}\n"
+    )
+
+    timeout = 20
+    if smtp_port == 465:
+        with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=timeout) as server:
+            if smtp_username and smtp_password:
+                server.login(smtp_username, smtp_password)
+            server.send_message(message)
+        return
+
+    with smtplib.SMTP(smtp_host, smtp_port, timeout=timeout) as server:
+        server.ehlo()
+        if os.getenv("SMTP_USE_TLS", "true").lower() == "true":
+            server.starttls()
+            server.ehlo()
+        if smtp_username and smtp_password:
+            server.login(smtp_username, smtp_password)
+        server.send_message(message)
+
+
+def get_simple_conversation_reply(user_message: str) -> Optional[str]:
+    normalized = re.sub(r"[^a-z0-9]+", " ", user_message.lower()).strip()
+    normalized = re.sub(r"\s+", " ", normalized)
+
+    replies = {
+        "hi": "Hi! How can I help?",
+        "hello": "Hello! How can I help?",
+        "hey": "Hey! What's up?",
+        "hi how are you": "Hi! I'm doing well, thanks for asking. How are you?",
+        "hello how are you": "Hello! I'm doing well, thanks for asking. How are you?",
+        "how are you": "I'm doing well, thanks for asking! How are you?",
+        "how are you doing": "I'm doing well, thanks for asking! How are you?",
+        "good morning": "Good morning! How can I help?",
+        "good afternoon": "Good afternoon! How can I help?",
+        "good evening": "Good evening! How can I help?",
+        "thanks": "You're welcome!",
+        "thank you": "You're welcome!",
+        "thanks so much": "You're welcome!",
+        "thank you so much": "You're welcome!",
+        "okay": "Okay.",
+        "ok": "Okay.",
+        "alright": "Alright.",
+        "got it": "Got it.",
+        "sounds good": "Sounds good.",
+        "cool": "Cool!",
+        "bye": "Goodbye! Take care.",
+    }
+    return replies.get(normalized)
+
+
+async def get_chatbot_response(user_id: str, user_message: str) -> str:
     try:
+        simple_reply = get_simple_conversation_reply(user_message)
+        if simple_reply:
+            return simple_reply
+
         chat_history = await chat_collection.find_one({"user_id": user_id})
         previous_messages = ""
 
         if chat_history and "messages" in chat_history:
             previous_messages = "\n".join(
-                [f"User: {msg['user']}\nBot: {msg['bot']}" for msg in chat_history["messages"][-10:]]
+                [
+                    f"User: {msg['user']}\nBot: {msg['bot']}"
+                    for msg in chat_history["messages"][-10:]
+                ]
             )
 
         conversation_context = f"{previous_messages}\nUser: {user_message}\nBot:"
-        
-        emotion = "unknown"
-        if emotion_data and "emotion" in emotion_data:
-            emotion = emotion_data["emotion"]
-            
-            await emotion_collection.insert_one({
-                "user_id": user_id,
-                "timestamp": datetime.now(),
-                "message": user_message,
-                "emotion": emotion_data
-            })
-        
+
         inputs = {
             "context": conversation_context,
             "user_message": user_message,
             "student_issue": user_message,
-            "emotion": emotion 
         }
-        
-        response = crew_instance.kickoff(inputs=inputs)
+
+        response = await asyncio.to_thread(crew_instance.kickoff, inputs=inputs)
 
         if isinstance(response, CrewOutput):
             return response.raw
 
         return str(response)
     except Exception as e:
-        logging.error(f"Error in chatbot response: {e}")
-        return "I'm sorry, I encountered an error."
+        logging.exception("Error in chatbot response")
+        raise HTTPException(
+            status_code=502, detail="Assistant service is unavailable"
+        ) from e
 
-@app.post("/register/", response_model=UserInDB)
-async def register_user(user: User):
+
+@app.post("/register/", response_model=UserPublic)
+async def register_user(user: RegisterUser):
+    normalized_email = user.email.strip().lower()
     existing_user = await collection.find_one({"username": user.username})
     if existing_user:
         raise HTTPException(status_code=400, detail="Username already taken")
+    existing_email = await collection.find_one({"email": normalized_email})
+    if existing_email:
+        raise HTTPException(status_code=400, detail="Email is already registered")
 
-    result = await collection.insert_one({"username": user.username, "password": user.password})
+    hashed_password = await asyncio.to_thread(hash_password, user.password)
+    result = await collection.insert_one(
+        {
+            "username": user.username,
+            "email": normalized_email,
+            "hashed_password": hashed_password,
+        }
+    )
+    return UserPublic(id=str(result.inserted_id), username=user.username)
 
-    new_user = await collection.find_one({"_id": result.inserted_id})
-    return UserInDB(id=str(new_user["_id"]), username=new_user["username"], password=new_user["password"])
+
+@app.post("/forgot-password/", status_code=202)
+async def forgot_password(request_data: ForgotPasswordRequest):
+    # Always return the same response so callers cannot discover registered emails.
+    response_body = {
+        "message": "If an account with that email exists, password reset instructions have been sent."
+    }
+    email = request_data.email.strip().lower()
+    user = await collection.find_one({"email": email})
+    if not user:
+        return response_body
+
+    raw_token = secrets.token_urlsafe(32)
+    token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+    expires_at = datetime.now(timezone.utc) + timedelta(minutes=30)
+    user_id = str(user["_id"])
+
+    await password_reset_collection.delete_many({"user_id": user_id})
+    await password_reset_collection.insert_one(
+        {"token_hash": token_hash, "user_id": user_id, "expires_at": expires_at}
+    )
+
+    frontend_url = os.getenv("FRONTEND_URL", "http://localhost:5173").rstrip("/")
+    reset_url = f"{frontend_url}/reset-password?token={quote(raw_token)}"
+    try:
+        await asyncio.to_thread(send_password_reset_email, email, reset_url)
+    except Exception:
+        # Do not reveal whether an account exists or whether email delivery failed.
+        logging.exception("Could not deliver password reset email")
+        if os.getenv("APP_ENV", "development").lower() != "production":
+            logging.warning("Local password reset link for %s: %s", email, reset_url)
+    return response_body
+
+
+@app.post("/reset-password/")
+async def reset_password(request_data: ResetPasswordRequest):
+    token_hash = hashlib.sha256(request_data.token.encode("utf-8")).hexdigest()
+    reset_record = await password_reset_collection.find_one(
+        {
+            "token_hash": token_hash,
+            "expires_at": {"$gt": datetime.now(timezone.utc)},
+        }
+    )
+    if not reset_record:
+        raise HTTPException(
+            status_code=400, detail="This password reset link is invalid or expired."
+        )
+
+    hashed_password = await asyncio.to_thread(hash_password, request_data.new_password)
+    await collection.update_one(
+        {"_id": ObjectId(reset_record["user_id"])},
+        {"$set": {"hashed_password": hashed_password}},
+    )
+    await password_reset_collection.delete_many({"user_id": reset_record["user_id"]})
+    await sessions_collection.delete_many({"user_id": reset_record["user_id"]})
+    return {"message": "Password reset successfully. Please log in with your new password."}
+
 
 @app.post("/login/")
 async def login_user(user: User):
     existing_user = await collection.find_one({"username": user.username})
 
-    if not existing_user or existing_user["password"] != user.password:
+    if not existing_user or not verify_password(
+        user.password, existing_user.get("hashed_password", "")
+    ):
         raise HTTPException(status_code=400, detail="Invalid username or password")
 
     user_id = str(existing_user["_id"])
-    
+    session_token = secrets.token_urlsafe(32)
+    session_hash = hashlib.sha256(session_token.encode("utf-8")).hexdigest()
+    expires_at = datetime.now(timezone.utc) + timedelta(seconds=SESSION_MAX_AGE)
+    await sessions_collection.insert_one(
+        {
+            "token_hash": session_hash,
+            "user_id": user_id,
+            "expires_at": expires_at,
+        }
+    )
     response = JSONResponse(content={"message": "Login successful"})
-    response.set_cookie(key="session_user_id", value=user_id, httponly=True, secure=True, samesite="Lax")
+    response.set_cookie(
+        key="session_token",
+        value=session_token,
+        max_age=SESSION_MAX_AGE,
+        httponly=True,
+        secure=COOKIE_SECURE,
+        samesite="lax",
+        path="/",
+    )
 
     return response
+
 
 @app.post("/logout/")
-async def logout_user():
+async def logout_user(request: Request):
+    session_token = request.cookies.get("session_token")
+    if session_token:
+        token_hash = hashlib.sha256(session_token.encode("utf-8")).hexdigest()
+        await sessions_collection.delete_one({"token_hash": token_hash})
     response = JSONResponse(content={"message": "Logout successful"})
-    response.delete_cookie(key="session_user_id")
+    response.delete_cookie(
+        key="session_token", secure=COOKIE_SECURE, samesite="lax", path="/"
+    )
     return response
 
+
 async def get_current_user(request: Request):
-    user_id = request.cookies.get("session_user_id")
-    if not user_id:
+    session_token = request.cookies.get("session_token")
+    if not session_token:
         raise HTTPException(status_code=401, detail="User not authenticated")
-    return user_id
+    token_hash = hashlib.sha256(session_token.encode("utf-8")).hexdigest()
+    session = await sessions_collection.find_one(
+        {
+            "token_hash": token_hash,
+            "expires_at": {"$gt": datetime.now(timezone.utc)},
+        }
+    )
+    if not session:
+        raise HTTPException(status_code=401, detail="User not authenticated")
+    return session["user_id"]
+
 
 @app.get("/user/")
 async def get_current_user_details(user_id: str = Depends(get_current_user)):
     user = await collection.find_one({"_id": ObjectId(user_id)})
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
-    return {"id": str(user["_id"]), "username": user["username"]}
+    return {
+        "id": str(user["_id"]),
+        "username": user["username"],
+        "email": user.get("email"),
+    }
+
+
+@app.put("/user/recovery-email/")
+async def update_recovery_email(
+    request_data: RecoveryEmailRequest,
+    user_id: str = Depends(get_current_user),
+):
+    user = await collection.find_one({"_id": ObjectId(user_id)})
+    if not user or not verify_password(
+        request_data.current_password, user.get("hashed_password", "")
+    ):
+        raise HTTPException(status_code=400, detail="Current password is incorrect")
+
+    email = request_data.email.strip().lower()
+    existing_email = await collection.find_one(
+        {"email": email, "_id": {"$ne": ObjectId(user_id)}}
+    )
+    if existing_email:
+        raise HTTPException(status_code=400, detail="Email is already registered")
+
+    await collection.update_one({"_id": ObjectId(user_id)}, {"$set": {"email": email}})
+    return {"message": "Recovery email saved for this account."}
+
 
 @app.post("/chat/")
 async def chat_with_bot(message: Message, user_id: str = Depends(get_current_user)):
     try:
-        emotion_data = None
-        
-        if message.image_data:
-            emotion_data = await analyze_facial_expression(message.image_data)
-            logging.info(f"Detected emotion: {emotion_data['emotion']} with confidence: {emotion_data['confidence']}")
-        
-        bot_response = await get_chatbot_response(user_id, message.text, emotion_data)
+        bot_response = await get_chatbot_response(user_id, message.text)
 
         chat_history = await chat_collection.find_one({"user_id": user_id})
 
@@ -216,87 +431,117 @@ async def chat_with_bot(message: Message, user_id: str = Depends(get_current_use
             chat_history = {"user_id": user_id, "messages": []}
 
         message_entry = {"user": message.text, "bot": bot_response}
-        if emotion_data:
-            message_entry["emotion"] = emotion_data
-            
+
         chat_history["messages"].append(message_entry)
 
         await chat_collection.update_one(
             {"user_id": user_id},
             {"$set": {"messages": chat_history["messages"]}},
-            upsert=True
+            upsert=True,
         )
 
-        return {"response": bot_response, "detected_emotion": emotion_data}
+        return {"response": bot_response}
+    except HTTPException:
+        raise
     except Exception as e:
         logging.error(f"Error during chat processing: {e}")
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
-@app.post("/analyze-emotion/")
-async def analyze_emotion(file: UploadFile = File(...), user_id: str = Depends(get_current_user)):
-    try:
-        logging.info(f"Received file: {file.filename}, content type: {file.content_type}")
-        
-        contents = await file.read()
-        
-        if not contents:
-            logging.error("Empty file received")
-            raise HTTPException(status_code=400, detail="Empty file received")
-            
-        logging.info(f"File size: {len(contents)} bytes")
-        
-        image_base64 = base64.b64encode(contents).decode("utf-8")
-        
-        emotion_data = await analyze_facial_expression(image_base64)
-        logging.info(f"Emotion analysis result: {emotion_data}")
-        
-        await emotion_collection.insert_one({
-            "user_id": user_id,
-            "timestamp": datetime.now(),
-            "emotion": emotion_data
-        })
-        
-        return emotion_data
-    except Exception as e:
-        logging.error(f"Error in analyze_emotion: {str(e)}")
-        import traceback
-        logging.error(traceback.format_exc())
-        raise HTTPException(status_code=500, detail=f"Error analyzing emotion: {str(e)}")
-
 @app.get("/chat/")
 async def get_chat_history(user_id: str = Depends(get_current_user)):
     chat_history = await chat_collection.find_one({"user_id": user_id})
 
-    if not chat_history:
-        raise HTTPException(status_code=404, detail="Chat history not found")
+    return {
+        "user_id": user_id,
+        "chat_history": chat_history["messages"] if chat_history else [],
+    }
 
-    return {"user_id": user_id, "chat_history": chat_history["messages"]}
+
+@app.delete("/chat/")
+async def delete_chat_history(user_id: str = Depends(get_current_user)):
+    await chat_collection.delete_one({"user_id": user_id})
+    return {"message": "Chat history deleted."}
 
 
-@app.get("/emotion-analytics/")
-async def get_emotion_analytics(user_id: str = Depends(get_current_user)):
+@app.post("/transcribe-audio/")
+async def transcribe_audio(
+    file: UploadFile = File(...), user_id: str = Depends(get_current_user)
+):
+    api_key = os.getenv("GOOGLE_API_KEY")
+    if not api_key:
+        raise HTTPException(
+            status_code=503, detail="Audio transcription is not configured"
+        )
+
+    mime_type = (file.content_type or "").split(";", 1)[0].strip().lower()
+    allowed_types = {
+        "audio/webm",
+        "audio/ogg",
+        "audio/wav",
+        "audio/mpeg",
+        "audio/mp4",
+        "audio/aac",
+    }
+    if mime_type not in allowed_types:
+        raise HTTPException(status_code=415, detail="Unsupported audio format")
+
+    audio_bytes = await file.read(MAX_AUDIO_BYTES + 1)
+    if not audio_bytes:
+        raise HTTPException(status_code=400, detail="Audio file is empty")
+    if len(audio_bytes) > MAX_AUDIO_BYTES:
+        raise HTTPException(status_code=413, detail="Audio exceeds the 10 MB limit")
+
+    model = os.getenv("GEMINI_TRANSCRIPTION_MODEL", "gemini-3.5-transcribe")
+    payload = {
+        "contents": [
+            {
+                "parts": [
+                    {
+                        "text": "Transcribe the speech in this audio. Return only the spoken words."
+                    },
+                    {
+                        "inline_data": {
+                            "mime_type": mime_type,
+                            "data": base64.b64encode(audio_bytes).decode("ascii"),
+                        }
+                    },
+                ]
+            }
+        ],
+    }
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     try:
-        cursor = emotion_collection.find({"user_id": user_id})
-        emotions = await cursor.to_list(length=100)
-        
-        if not emotions:
-            return {"emotions": {}}
-        
-        emotion_counts = {}
-        for entry in emotions:
-            emotion = entry["emotion"]["emotion"]
-            emotion_counts[emotion] = emotion_counts.get(emotion, 0) + 1
-            
-        return {"emotions": emotion_counts}
-    except Exception as e:
-        logging.error(f"Error retrieving emotion analytics: {e}")
-        raise HTTPException(status_code=500, detail="Error retrieving emotion analytics")
+        async with httpx.AsyncClient(timeout=60.0) as http:
+            response = await http.post(
+                url, headers={"x-goog-api-key": api_key}, json=payload
+            )
+        response.raise_for_status()
+        body = response.json()
+        parts = body.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+        transcript = " ".join(part.get("text", "") for part in parts).strip()
+        if not transcript:
+            raise HTTPException(
+                status_code=502, detail="The transcription service returned no text"
+            )
+        return {"text": transcript}
+    except HTTPException:
+        raise
+    except httpx.HTTPStatusError as e:
+        logging.warning(
+            "Gemini transcription request failed with status %s", e.response.status_code
+        )
+        raise HTTPException(status_code=502, detail="Audio transcription failed") from e
+    except (httpx.HTTPError, ValueError, KeyError, IndexError) as e:
+        logging.exception("Gemini transcription request failed")
+        raise HTTPException(status_code=502, detail="Audio transcription failed") from e
 
 
 def run():
     import uvicorn
-    uvicorn.run("assignment.main:app", host="0.0.0.0", port=8000, reload=True)
+
+    uvicorn.run("assignment.main:app", host="127.0.0.1", port=8000, reload=True)
+
 
 if __name__ == "__main__":
     run()

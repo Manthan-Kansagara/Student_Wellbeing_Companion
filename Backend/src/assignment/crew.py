@@ -1,16 +1,17 @@
-from crewai import Agent, Crew, Process, Task
+import os
+
+from crewai import Agent, Crew, LLM, Process, Task
 from crewai.project import CrewBase, agent, crew, task
 
-class ConversationMemory:
-    history = []
 
-    @staticmethod
-    def update_memory(user_input, response):
-        ConversationMemory.history.append({'user': user_input, 'bot': response})
-
-    @staticmethod
-    def get_context():
-        return " ".join([f"User: {entry['user']} | Bot: {entry['bot']}" for entry in ConversationMemory.history[-5:]])
+def configured_llm() -> LLM:
+    """Use the Groq model configured for this project instead of CrewAI's default."""
+    return LLM(
+        # Groq's hosted model ID is openai/gpt-oss-20b; the leading groq/
+        # tells LiteLLM to route the request to Groq rather than OpenAI.
+        model=os.getenv("MODEL", "groq/openai/gpt-oss-20b"),
+        api_key=os.getenv("GROQ_API_KEY"),
+    )
 
 @CrewBase
 class Assignment():
@@ -23,20 +24,7 @@ class Assignment():
     def psychiatrist(self) -> Agent:
         return Agent(
             config=self.agents_config['psychiatrist'],
-            verbose=True
-        )
-
-    @agent
-    def counselor(self) -> Agent:
-        return Agent(
-            config=self.agents_config['counselor'],
-            verbose=True
-        )
-
-    @agent
-    def wellness_coach(self) -> Agent:
-        return Agent(
-            config=self.agents_config['wellness_coach'],
+            llm=configured_llm(),
             verbose=True
         )
 
@@ -48,48 +36,24 @@ class Assignment():
             function=self._collaborative_response
         )
 
-    def _collaborative_response(self, context: str, student_issue: str, emotion: str) -> str:
-        # Get inputs from all agents
-        agents = {
-            'psychiatrist': self.psychiatrist(),
-            'counselor': self.counselor(),
-            'wellness_coach': self.wellness_coach()
-        }
-
-        inputs = {}
-        for role, agent in agents.items():
-            inputs[role] = agent.execute_task(
-                task=Task(
-                    description=f"Provide your 1-line {role} perspective on: {student_issue}",
-                    expected_output=f"1-line {role} input"
-                ),
-                context=context
-            )
-
-        # Combine inputs with emotion-appropriate tone
-        tone = self._get_tone(emotion)
-        combined = (
-            f"{tone} From a clinical perspective: {inputs['psychiatrist']} "
-            f"Try this strategy: {inputs['counselor']} "
-            f"And consider: {inputs['wellness_coach']}"
+    def _collaborative_response(self, context: str, student_issue: str) -> str:
+        # Use one direct response so everyday conversation is not forced through
+        # multiple mental-health specialist replies or advice templates.
+        response_task = Task(
+            description=(
+                "Respond to the user's latest message in the context provided. "
+                "This assistant only answers questions about student mental health, "
+                "emotional wellbeing, stress, coping, and related support. For a "
+                "request outside that scope, do not answer its substance; briefly "
+                "explain the scope and invite an in-scope question. Greetings, "
+                "thanks, and acknowledgements are welcome and should get a brief, "
+                "natural reply. When the user raises a wellbeing concern, respond "
+                "supportively and do not diagnose. "
+                f"Latest user message: {student_issue}"
+            ),
+            expected_output="A concise, natural reply that fits the user's latest message.",
         )
-
-        # Refine to 3-4 lines
-        return self._condense_response(combined)
-
-    def _get_tone(self, emotion: str) -> str:
-        tones = {
-            'sad': "I understand this is really hard for you",
-            'anxious': "I hear how overwhelming this feels",
-            'confused': "Let me help break this down",
-            'neutral': "I understand what you're sharing"
-        }
-        return tones.get(emotion.lower(), "I appreciate you sharing this")
-
-    def _condense_response(self, text: str) -> str:
-        # Simple logic to ensure 3-4 lines
-        sentences = [s.strip() for s in text.split('.') if s.strip()]
-        return '. '.join(sentences[:3]) + '.' if len(sentences) >= 3 else text
+        return self.psychiatrist().execute_task(task=response_task, context=context)
 
     @crew
     def crew(self) -> Crew:
