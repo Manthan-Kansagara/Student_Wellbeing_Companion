@@ -9,7 +9,7 @@ assess_and_respond:
   expected_output: >
     A concise, natural reply: a polite redirection for out-of-scope requests, a brief acknowledgement for greetings, or supportive non-diagnostic guidance for wellbeing concerns.
 
-  agents: [psychiatrist]
+  agents: [wellbeing_guide]
 
   workflow: >
     1. Identify the intent of the latest message without assuming a mental-health concern

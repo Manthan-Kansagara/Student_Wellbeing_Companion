@@ -342,7 +342,7 @@ const Bot = () => {
     <>
       <div className="flex h-[calc(100dvh-8vh)] min-h-[420px] flex-col items-center overflow-hidden bg-gradient-to-br from-blue-100 to-purple-200 dark:bg-gradient-to-br dark:from-gray-800 dark:to-gray-950 md:h-[calc(100dvh-10vh)]">
         <div className="shrink-0 bg-gradient-to-r from-yellow-600 via-pink-600 to-blue-600 dark:bg-gradient-to-r dark:from-yellow-500 dark:via-pink-500 dark:to-blue-500 bg-clip-text text-transparent font-semibold text-2xl text-center mt-3 mb-2">
-          Mental Health Assistant
+          Student Wellbeing Companion
         </div>
 
         {error && !error.includes("404") && (

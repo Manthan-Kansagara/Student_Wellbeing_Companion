@@ -26,7 +26,10 @@ load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 
 from assignment.crew import Assignment
 
-app = FastAPI()
+app = FastAPI(
+    title="Student Wellbeing Companion API",
+    description="API for student wellbeing conversations and account services.",
+)
 
 app.add_middleware(
     CORSMiddleware,
@@ -149,7 +152,7 @@ def send_password_reset_email(recipient: str, reset_url: str) -> None:
         return
 
     message = EmailMessage()
-    message["Subject"] = "Reset your AI Virtual Psychiatrist password"
+    message["Subject"] = "Reset your Student Wellbeing Companion password"
     message["From"] = sender
     message["To"] = recipient
     message.set_content(

@@ -9,7 +9,7 @@ resolution-markers = [
 ]
 
 [[package]]
-name = "ai-virtual-psychiatrist-backend"
+name = "student-wellbeing-companion-backend"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [

@@ -15,15 +15,15 @@ def configured_llm() -> LLM:
 
 @CrewBase
 class Assignment():
-    """Interactive Student Psychiatry Chatbot"""
+    """CrewAI flow for the Student Wellbeing Companion."""
 
     agents_config = 'config/agents.yaml'
     tasks_config = 'config/tasks.yaml'
 
     @agent
-    def psychiatrist(self) -> Agent:
+    def wellbeing_guide(self) -> Agent:
         return Agent(
-            config=self.agents_config['psychiatrist'],
+            config=self.agents_config['wellbeing_guide'],
             llm=configured_llm(),
             verbose=True
         )
@@ -32,7 +32,7 @@ class Assignment():
     def assess_and_respond(self) -> Task:
         return Task(
             config=self.tasks_config['assess_and_respond'],
-            agent=self.psychiatrist(),  # Primary agent
+            agent=self.wellbeing_guide(),
             function=self._collaborative_response
         )
 
@@ -53,11 +53,11 @@ class Assignment():
             ),
             expected_output="A concise, natural reply that fits the user's latest message.",
         )
-        return self.psychiatrist().execute_task(task=response_task, context=context)
+        return self.wellbeing_guide().execute_task(task=response_task, context=context)
 
     @crew
     def crew(self) -> Crew:
-        """Creates the Student Psychiatry Chatbot crew"""
+        """Create the student wellbeing response crew."""
         return Crew(
             agents=self.agents,
             tasks=[self.assess_and_respond()],
